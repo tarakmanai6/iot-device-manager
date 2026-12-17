@@ -1,0 +1,57 @@
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports: ["1883:1883"]
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: iot
+      POSTGRES_PASSWORD: iot
+      POSTGRES_DB: iot
+    ports: ["5432:5432"]
+    volumes: [pg-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iot"]
+      interval: 3s
+      retries: 20
+
+  backend:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    environment:
+      MQTT_HOST: mosquitto
+      DATABASE_URL: postgresql://iot:iot@postgres:5432/iot
+      RETENTION_HOURS: "24"
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      mosquitto: { condition: service_started }
+
+  # Default fleet: 7 hand-named devices, saved across restarts
+  simulator:
+    build: ./simulator
+    environment:
+      MQTT_HOST: mosquitto
+      SIM_FAILURE_RATE: "0.001"
+    volumes: [sim-data:/data]
+    depends_on: [mosquitto]
+
+  # Load generator: N devices per replica.
+  #   docker compose --profile load up -d --scale load=3   -> 3 x 100 devices
+  load:
+    build: ./simulator
+    profiles: ["load"]
+    environment:
+      MQTT_HOST: mosquitto
+      SIM_COUNT: "100"
+      SIM_FAILURE_RATE: "0.003"
+      SIM_STATE_FILE: /tmp/devices.json
+    depends_on: [mosquitto]
+
+volumes:
+  mosquitto-data:
+  pg-data:
+  sim-data:
